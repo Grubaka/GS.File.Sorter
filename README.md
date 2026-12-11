@@ -13,6 +13,7 @@
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/Grubaka/GS.File.Sorter?label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F&color=ff8a1f" alt="Последняя версия"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/установка-не%20нужна-2ea44f" alt="Установка не нужна">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/лицензия-MIT-blue" alt="Лицензия MIT"></a>
 </p>
 
 <p align="center">
@@ -89,3 +90,7 @@ build.cmd
 | `Updater.cs` | проверка и установка обновлений с GitHub |
 | `LiquidGriffin.cs` | анимированный грифон из частиц |
 | `Ui.cs` | тёмная тема, кнопки и переключатели |
+
+## Лицензия
+
+[MIT](LICENSE) © 2026 Grubaka — пользуйтесь, меняйте и распространяйте свободно, сохраняя упоминание автора.
