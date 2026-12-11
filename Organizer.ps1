@@ -4,8 +4,9 @@ if (!$Root) { $Root=[Environment]::ExpandEnvironmentVariables((Get-ItemProperty 
 if (!$Data) {$Data=Join-Path $env:LOCALAPPDATA 'DownloadOrganizer'}
 $Root=[IO.Path]::GetFullPath($Root).TrimEnd('\')
 $Data=[IO.Path]::GetFullPath($Data)
-if (!(Test-Path -LiteralPath $Root -PathType Container)) { throw 'Downloads not found' }
-if ((Get-Item -LiteralPath $Root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Will not scan linked Downloads directory' }
+if (!(Test-Path -LiteralPath $Root -PathType Container)) { throw 'Папка не найдена: '+$Root }
+if ((Get-Item -LiteralPath $Root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Это ссылка на другую папку — такую папку программа не разбирает.' }
+if($Mode -ne 'Undo' -and ([IO.Path]::GetPathRoot($Root).TrimEnd('\') -eq $Root)){ throw 'Корень диска разбирать нельзя — выберите папку.' }
 [void][IO.Directory]::CreateDirectory($Data)
 $Log=Join-Path $Data 'moves.jsonl'
 $Report=Join-Path $Data 'preview.html'
@@ -116,9 +117,9 @@ function MediaName($f,$cat){
  }
  return $null
 }
-function DirOK($p){
- if(!$p.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase)){return $false}
- while($p -ne $Root) {
+function DirOK($p,$r=$Root){
+ if(!$p.StartsWith($r+'\',[StringComparison]::OrdinalIgnoreCase)){return $false}
+ while($p -ne $r) {
   if(Test-Path -LiteralPath $p) { $x=Get-Item -LiteralPath $p -Force; if(!$x.PSIsContainer -or ($x.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false} }
   $p=[IO.Path]::GetDirectoryName($p)
  }
@@ -221,13 +222,18 @@ function UndoMoves {
   if($done.ContainsKey([string]$o.id)){continue};$done[[string]$o.id]=1
   if($o.phase -eq 'undone'){continue}
   $from=[string]$o.from;$to=[string]$o.to
-  if(([IO.Path]::GetDirectoryName($from)) -ne $Root -or !(DirOK ([IO.Path]::GetDirectoryName($to)))){continue}
+  # Файл возвращается в ту папку, где лежал: в «Загрузки» или в любую другую, которую разбирали
+  $home0=[IO.Path]::GetDirectoryName($from)
+  if(!$home0 -or !(Test-Path -LiteralPath $home0 -PathType Container) -or !(DirOK ([IO.Path]::GetDirectoryName($to)) $home0)){continue}
   if(!(Test-Path -LiteralPath $to -PathType Leaf)){continue}
   $f=Get-Item -LiteralPath $to -Force
   if((Test-Path -LiteralPath $from) -or $f.Length -ne $o.bytes -or $f.LastWriteTimeUtc.Ticks -ne $o.ticks -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)){ $rows+=@{source=$f.Name;dest=$from;status='Пропуск: файл изменён или исходное имя занято'};continue }
   $restoredKey=('{0}|{1}|{2}' -f [IO.Path]::GetFileName($from),$f.Length,$f.LastWriteTimeUtc.Ticks).ToLowerInvariant()
   AddLine $Hold @{key=$restoredKey}
   [IO.File]::Move($to,$from)
+  # Опустевшие папки, которые создала программа («Документы», «Программы\Название»), убираем
+  $d=[IO.Path]::GetDirectoryName($to)
+  while($d -and $d.StartsWith($home0+'\',[StringComparison]::OrdinalIgnoreCase)){ try{ if(@(Get-ChildItem -LiteralPath $d -Force).Count -eq 0){[IO.Directory]::Delete($d)}else{break} }catch{break}; $d=[IO.Path]::GetDirectoryName($d) }
   $o.phase='undone';$o.t=[datetime]::UtcNow.ToString('o');AddLine $Log $o
   $rows+=@{source=$f.Name;dest=$from;status='Возвращён'}
  }

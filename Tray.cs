@@ -1,4 +1,4 @@
-// Иконка в трее: показывает, что автосортировка работает, и даёт её выключить.
+﻿// Иконка в трее: показывает, что автосортировка работает, и даёт её выключить.
 // Программа живёт одной копией: повторный запуск просто открывает окно.
 using System;
 using System.Drawing;
@@ -31,7 +31,7 @@ class TrayApp : ApplicationContext
         offIcon = Gray(onIcon);
 
         var menu = new ContextMenuStrip();
-        itemOpen = new ToolStripMenuItem("Открыть GS.Download.Sorter", null, delegate { ShowWindow(false); });
+        itemOpen = new ToolStripMenuItem("Открыть " + global::MainForm.AppName, null, delegate { ShowWindow(false); });
         itemOpen.Font = new Font(itemOpen.Font, FontStyle.Bold);
         itemAuto = new ToolStripMenuItem("Автосортировка", null, delegate { ToggleFromTray(); });
         menu.Items.Add(itemOpen);
@@ -53,7 +53,7 @@ class TrayApp : ApplicationContext
         tray.Visible = true;
 
         // Перезапускаем фоновый процесс, чтобы он работал на текущей версии скрипта
-        if (Engine.AutoOn()) { try { Engine.StopWatcher(); Engine.StartWatcher(); } catch { } }
+        if (Engine.AutoOn()) { try { Engine.StopWatcher(); Engine.StartWatcher(); } catch { } try { Engine.CreateStartupLink(); } catch { } }
 
         // Если фоновый процесс упал — поднимаем его снова
         watchdog.Interval = 3000;
@@ -190,7 +190,7 @@ class TrayApp : ApplicationContext
     {
         bool on = Engine.AutoOn();
         tray.Icon = on ? onIcon : offIcon;
-        tray.Text = on ? "GS.Download.Sorter — автосортировка включена" : "GS.Download.Sorter — автосортировка выключена";
+        tray.Text = on ? global::MainForm.AppName + " — автосортировка «Загрузок» включена" : global::MainForm.AppName + " — автосортировка «Загрузок» выключена";
         itemAuto.Checked = on;
         itemAuto.Text = on ? "Автосортировка включена (нажмите, чтобы выключить)" : "Автосортировка выключена (нажмите, чтобы включить)";
     }
@@ -219,6 +219,7 @@ class TrayApp : ApplicationContext
         if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
         form.Activate();
         if (journal) form.ShowJournal();
+        form.OpenPassedFolder();
     }
 
     void OnFormClosing(object sender, FormClosingEventArgs e)

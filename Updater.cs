@@ -1,4 +1,4 @@
-// Обновления через GitHub Releases: узнать последнюю версию, скачать, проверить и подменить exe.
+﻿// Обновления через GitHub Releases: узнать последнюю версию, скачать, проверить и подменить exe.
 using System;
 using System.Collections;
 using System.Diagnostics;
@@ -12,10 +12,10 @@ using System.Windows.Forms;
 
 static class Updater
 {
-    public const string Version = "1.001";
-    public const string Repo = "Grubaka/GS.Download.Sorter";
+    public const string Version = "1.002";
+    public const string Repo = "Grubaka/GS.File.Sorter";
     public const string RepoUrl = "https://github.com/" + Repo;
-    const string AssetName = "GS.Download.Sorter.exe";
+    const string AssetName = "GS.File.Sorter.exe";
 
     public class Release
     {
@@ -37,7 +37,7 @@ static class Updater
     {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         var req = (HttpWebRequest)WebRequest.Create(url);
-        req.UserAgent = "GS.Download.Sorter/" + Version;
+        req.UserAgent = "GS.File.Sorter/" + Version;
         req.Timeout = 20000;
         req.ReadWriteTimeout = 60000;
         return req;
@@ -101,7 +101,7 @@ static class Updater
     // Скачивает новую версию во временную папку и сверяет контрольную сумму
     public static string Download(Release r)
     {
-        var tmp = Path.Combine(Path.GetTempPath(), "GS.Download.Sorter.update.exe");
+        var tmp = Path.Combine(Path.GetTempPath(), "GS.File.Sorter.update.exe");
         var req = Request(r.Url);
         using (var resp = req.GetResponse())
         using (var src = resp.GetResponseStream())

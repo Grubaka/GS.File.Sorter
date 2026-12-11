@@ -1,4 +1,4 @@
-// GS.Download.Sorter — оконная оболочка над Organizer.ps1.
+﻿// GS.File.Sorter — оконная оболочка над Organizer.ps1.
 // Сборка: build.cmd (компилятор есть в любой Windows 10/11, ставить ничего не нужно).
 using System;
 using System.Collections;
@@ -13,10 +13,10 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyTitle("GS.Download.Sorter")]
-[assembly: System.Reflection.AssemblyProduct("GS.Download.Sorter")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.1")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.1")]
+[assembly: System.Reflection.AssemblyTitle("GS.File.Sorter")]
+[assembly: System.Reflection.AssemblyProduct("GS.File.Sorter")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.2")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.2")]
 [assembly: System.Reflection.AssemblyInformationalVersion(Updater.Version)]
 
 static class Paths
@@ -49,7 +49,11 @@ static class Paths
     public static readonly string SinceFile = Path.Combine(Data, "since.txt");
     public static readonly string Log = Path.Combine(Data, "moves.jsonl");
     public static readonly string AllFilesFlag = Path.Combine(Data, "all-files.flag");
-    public static readonly string StartupLink = Demo ? Path.Combine(Data, "startup.lnk") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Download Organizer.lnk");
+    public static readonly string StartupLink = Demo ? Path.Combine(Data, "startup.lnk") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "GS.File.Sorter.lnk");
+    // Ярлык автозагрузки от версии 1.001 — при включении/выключении убираем его
+    public static readonly string LegacyStartupLink = Demo ? Path.Combine(Data, "legacy.lnk") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Download Organizer.lnk");
+    public static readonly string RecentFile = Path.Combine(Data, "recent-folders.txt");
+    public static readonly string OpenFolderFile = Path.Combine(Data, "open-folder.txt");
     public static readonly string PowerShell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
     public static string WatchMutex { get { return @"Local\DownloadOrganizerWatch-" + Tag; } }
 
@@ -70,16 +74,98 @@ static class Paths
     }
 }
 
+// Какие папки можно разбирать и какие недавно выбирали
+static class Folders
+{
+    static bool Same(string a, string b) { return string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
+    static bool Under(string p, string dir)
+    {
+        if (string.IsNullOrEmpty(dir)) return false;
+        dir = dir.TrimEnd('\\');
+        return Same(p, dir) || p.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsDownloads(string p) { return Same(p, Paths.Downloads()); }
+
+    // Понятное имя папки: «Загрузки», «Рабочий стол», «Документы» или просто имя
+    public static string Name(string p)
+    {
+        if (IsDownloads(p)) return "Загрузки";
+        if (Same(p, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory))) return "Рабочий стол";
+        if (Same(p, Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments))) return "Документы";
+        if (Same(p, Environment.GetFolderPath(Environment.SpecialFolder.MyPictures))) return "Изображения";
+        if (Same(p, Environment.GetFolderPath(Environment.SpecialFolder.MyVideos))) return "Видео";
+        if (Same(p, Environment.GetFolderPath(Environment.SpecialFolder.MyMusic))) return "Музыка";
+        var n = Path.GetFileName(p.TrimEnd('\\'));
+        return string.IsNullOrEmpty(n) ? p : n;
+    }
+
+    // null — можно; иначе объяснение, почему эту папку трогать нельзя
+    public static string Problem(string p)
+    {
+        try { p = Path.GetFullPath(p).TrimEnd('\\'); } catch { return "Неверный путь к папке."; }
+        if (!Directory.Exists(p)) return "Папка не найдена:\n" + p;
+        if (IsDownloads(p)) return null;
+        if ((File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0) return "Это ссылка на другую папку — такую программа не разбирает.";
+        if (Same(Path.GetPathRoot(p), p)) return "Корень диска разбирать нельзя: там лежат файлы системы и программ.\nВыберите конкретную папку.";
+        var sys = new[] {
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetEnvironmentVariable("ProgramW6432"),
+        };
+        foreach (var s in sys) if (Under(p, s)) return "Это системная папка Windows или программ — её разбирать нельзя.";
+        if (Same(p, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)))
+            return "Это корень папки пользователя — в нём лежат служебные файлы.\nВыберите папку внутри: Рабочий стол, Документы и т. п.";
+        if (Same(p, Paths.AppDir)) return "В этой папке лежит сама программа — её разбирать нельзя.";
+        try
+        {
+            // Папка установленной программы или игры: переносить её файлы — сломать программу
+            foreach (var pat in new[] { "*.dll", "unins*.exe", "*.pak", "*.sys" })
+                if (Directory.EnumerateFiles(p, pat).GetEnumerator().MoveNext())
+                    return "Похоже, здесь установлена программа или игра (есть её служебные файлы).\nЕсли разложить такую папку, программа перестанет работать.";
+        }
+        catch (Exception ex) { return "Нет доступа к папке: " + ex.Message; }
+        return null;
+    }
+
+    public static List<string> Recent()
+    {
+        var r = new List<string>();
+        try
+        {
+            if (File.Exists(Paths.RecentFile))
+                foreach (var l in File.ReadAllLines(Paths.RecentFile, Encoding.UTF8))
+                    if (l.Trim().Length > 0 && Directory.Exists(l.Trim())) r.Add(l.Trim());
+        }
+        catch { }
+        return r;
+    }
+
+    public static void Remember(string p)
+    {
+        if (IsDownloads(p)) return;
+        var r = Recent();
+        r.RemoveAll(x => Same(x, p));
+        r.Insert(0, p.TrimEnd('\\'));
+        if (r.Count > 6) r.RemoveRange(6, r.Count - 6);
+        try { Directory.CreateDirectory(Paths.Data); File.WriteAllLines(Paths.RecentFile, r.ToArray(), Encoding.UTF8); } catch { }
+    }
+}
+
 static class Engine
 {
     static string Quote(string s) { return "'" + s.Replace("'", "''") + "'"; }
 
     // Запускает Organizer.ps1 в выбранном режиме и возвращает строки результата.
-    public static List<string[]> Run(string mode, out string error)
+    public static List<string[]> Run(string mode, string root, out string error)
     {
         error = null;
         var cmd = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; & " + Quote(Paths.Script) + " -Mode " + mode + " -NoOpen" +
-            " -Root " + Quote(Paths.Downloads()) + " -Data " + Quote(Paths.Data);
+            " -Root " + Quote(root) + " -Data " + Quote(Paths.Data);
         var psi = new ProcessStartInfo(Paths.PowerShell,
             "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + cmd.Replace("\"", "\\\"") + "\"");
         psi.UseShellExecute = false;
@@ -136,7 +222,7 @@ static class Engine
             if (!last.ContainsKey(id)) order.Add(id);
             last[id] = d;
         }
-        string root = Paths.Downloads().TrimEnd('\\') + "\\";
+        string downloads = Paths.Downloads().TrimEnd('\\');
         for (int k = order.Count - 1; k >= 0 && rows.Count < max; k--)
         {
             var d = last[order[k]];
@@ -146,10 +232,15 @@ static class Engine
             DateTime when;
             string ts = DateTime.TryParse(Convert.ToString(d["t"]), null, System.Globalization.DateTimeStyles.RoundtripKind, out when)
                 ? when.ToLocalTime().ToString("dd.MM HH:mm") : "";
-            string rel = to.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? to.Substring(root.Length) : to;
+            // Путь показываем от папки, которую разбирали; если это не «Загрузки» — с её именем впереди
+            string home = Path.GetDirectoryName(from) ?? "";
+            bool isDl = string.Equals(home.TrimEnd('\\'), downloads, StringComparison.OrdinalIgnoreCase);
+            string homeName = Folders.Name(home);
+            string rel = to.StartsWith(home + "\\", StringComparison.OrdinalIgnoreCase) ? to.Substring(home.Length + 1) : to;
+            if (!isDl && rel != to) rel = homeName + " › " + rel;
             rows.Add(phase == "moved"
                 ? new[] { Path.GetFileName(from), rel, "Перенесён · " + ts }
-                : new[] { Path.GetFileName(from), "возвращён в Загрузки", "Возвращён · " + ts });
+                : new[] { Path.GetFileName(from), "возвращён в «" + homeName + "»", "Возвращён · " + ts });
         }
         return rows;
     }
@@ -222,12 +313,14 @@ static class Engine
         else
         {
             if (File.Exists(Paths.StartupLink)) File.Delete(Paths.StartupLink);
+            if (File.Exists(Paths.LegacyStartupLink)) File.Delete(Paths.LegacyStartupLink);
             StopWatcher();
         }
     }
 
-    static void CreateStartupLink()
+    public static void CreateStartupLink()
     {
+        if (File.Exists(Paths.LegacyStartupLink)) File.Delete(Paths.LegacyStartupLink);
         var shellType = Type.GetTypeFromProgID("WScript.Shell");
         dynamic shell = Activator.CreateInstance(shellType);
         dynamic lnk = shell.CreateShortcut(Paths.StartupLink);
@@ -241,10 +334,10 @@ static class Engine
 
 class MainForm : Form
 {
-    public const string AppName = "GS.Download.Sorter";
-    public const string Tagline = "Автоматический сортировщик загружаемых файлов в папке Загрузка";
+    public const string AppName = "GS.File.Sorter";
+    public const string Tagline = "Сортировщик файлов: порядок в «Загрузках» и в любой папке";
 
-    readonly ToggleSwitch tglAuto = new ToggleSwitch("Автосортировка в фоне (работает и после перезагрузки)");
+    readonly ToggleSwitch tglAuto = new ToggleSwitch("Автосортировка «Загрузок» в фоне (работает и после перезагрузки)");
     readonly ToggleSwitch tglNew = new ToggleSwitch("Только новые загрузки — то, что уже лежит в Загрузках, не трогать");
     readonly Label lblState = new Label();
     readonly DarkList list = new DarkList();
@@ -282,12 +375,26 @@ class MainForm : Form
         var logo = new ImageBox(Res("logo.png")) { Location = new Point(36, 30), Size = new Size(72, 72) };
         var title = new Label { Text = AppName, AutoSize = true, Location = new Point(118, 30), Font = new Font("Segoe UI Semibold", 24f), ForeColor = Theme.Text };
         var sub = new Label { Text = Tagline, AutoSize = true, Location = new Point(122, 76), Font = new Font("Segoe UI", 11f), ForeColor = Theme.Accent2 };
-        var folder = new Label { AutoSize = true, Location = new Point(38, 120), ForeColor = Theme.Muted, Text = "Папка:  " + Paths.Downloads() };
+        // Что разбираем: «Загрузки» или любую другую папку
+        var folderCap = new Label { AutoSize = true, Location = new Point(38, 120), ForeColor = Theme.Muted, Text = "Папка:" };
+        var small = new Font("Segoe UI", 9.5f);
+        btnDl = new FlatButton("Загрузки", true) { Font = small };
+        btnOther = new FlatButton("Другая папка…  ▾", false) { Font = small };
+        foreach (var b in new[] { btnDl, btnOther })
+            b.Size = new Size(TextRenderer.MeasureText(b.Text, b.Font).Width + 28, 30);
+        btnDl.Location = new Point(92, 113);
+        btnOther.Location = new Point(btnDl.Right + 8, 113);
+        btnDl.Click += delegate { SetTarget(Paths.Downloads()); };
+        btnOther.Click += delegate { ShowFolderMenu(); };
+        actionButtons.Add(btnDl); actionButtons.Add(btnOther);
+        new ToolTip().SetToolTip(btnDl, "Разбирать папку «Загрузки»");
+        new ToolTip().SetToolTip(btnOther, "Навести порядок в любой папке: Рабочий стол, флешка, старая папка с файлами…");
+        lblPath = new Label { AutoSize = false, AutoEllipsis = true, Location = new Point(btnOther.Right + 14, 119), Size = new Size(200, 22), ForeColor = Theme.Text };
 
-        var bar = new FlowLayoutPanel { Location = new Point(34, 152), Size = new Size(700, 48), WrapContents = false, BackColor = Theme.Bg, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-        bar.Controls.Add(MakeButton("Разобрать сейчас", true, true, "Разложить файлы из Загрузок по папкам.", delegate { ApplyNow(); }));
-        bar.Controls.Add(MakeButton("Вернуть всё назад", false, true, "Вернуть перенесённые файлы на старые места.", delegate { UndoAll(); }));
-        bar.Controls.Add(MakeButton("Открыть Загрузки", false, false, null, delegate { Process.Start("explorer.exe", "\"" + Paths.Downloads() + "\""); }));
+        var bar = new FlowLayoutPanel { Location = new Point(34, 156), Size = new Size(700, 48), WrapContents = false, BackColor = Theme.Bg, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        bar.Controls.Add(MakeButton("Разобрать сейчас", true, true, "Показать план, что куда переедет, и после вашего согласия разложить файлы.", delegate { ApplyNow(); }));
+        bar.Controls.Add(MakeButton("Вернуть всё назад", false, true, "Вернуть перенесённые файлы на старые места (во всех папках).", delegate { UndoAll(); }));
+        bar.Controls.Add(MakeButton("Открыть папку", false, false, null, delegate { Process.Start("explorer.exe", "\"" + target + "\""); }));
         bar.Controls.Add(MakeButton("Журнал", false, false, "Что, куда и когда было перенесено — в том числе автосортировкой.", delegate { ShowJournal(); }));
 
         // Окно не уже, чем нужно, чтобы все кнопки поместились в ряд
@@ -323,12 +430,13 @@ class MainForm : Form
         new ToolTip().SetToolTip(btnUpdate, "Проверить на GitHub, нет ли новой версии");
         var ver = new Label { Text = "Версия " + Updater.Version, AutoSize = true, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 9.5f) };
 
-        content.Controls.AddRange(new Control[] { logo, title, sub, folder, ver, btnUpdate, bar, card, listFrame, lblStatus });
+        content.Controls.AddRange(new Control[] { logo, title, sub, folderCap, btnDl, btnOther, lblPath, ver, btnUpdate, bar, card, listFrame, lblStatus });
         content.Resize += delegate
         {
             int w = content.ClientSize.Width - 36 - 36;
             btnUpdate.Location = new Point(content.ClientSize.Width - 36 - btnUpdate.Width, 113);
             ver.Location = new Point(btnUpdate.Left - ver.Width - 10, 119);
+            lblPath.Width = Math.Max(60, ver.Left - 16 - lblPath.Left);
             bar.Width = w + 4; card.Width = w; listFrame.Width = w; lblStatus.Width = w;
             listFrame.Height = content.ClientSize.Height - listFrame.Top - 50;
             lblStatus.Top = content.ClientSize.Height - 38;
@@ -338,8 +446,71 @@ class MainForm : Form
         Controls.Add(griffin);
         HandleCreated += delegate { Theme.DarkTitleBar(this); };
         Shown += delegate { ShowJournal(); };
+        SetTarget(Paths.Downloads());
         RefreshState();
+    }
 
+    string target;
+    FlatButton btnDl, btnOther;
+    Label lblPath;
+
+    // Выбрать, какую папку разбирают кнопки «Разобрать сейчас» и «Открыть папку»
+    void SetTarget(string path)
+    {
+        target = path.TrimEnd('\\');
+        bool dl = Folders.IsDownloads(target);
+        btnDl.Primary = dl; btnOther.Primary = !dl;
+        btnDl.Invalidate(); btnOther.Invalidate();
+        lblPath.Text = target;
+        new ToolTip().SetToolTip(lblPath, target);
+        if (!dl) Folders.Remember(target);
+        lblStatus.ForeColor = Theme.Muted;
+        if (lblStatus.Text.Length > 0 || !dl)
+            lblStatus.Text = dl ? "Выбрана папка «Загрузки»." : "Выбрана папка «" + Folders.Name(target) + "». Нажмите «Разобрать сейчас» — сначала покажу план.";
+    }
+
+    void ShowFolderMenu()
+    {
+        var m = new ContextMenuStrip { Font = new Font("Segoe UI", 10f) };
+        var desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        m.Items.Add("Выбрать папку…", null, delegate { PickFolder(); }).Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Рабочий стол", null, delegate { TrySetTarget(desk); });
+        var recent = Folders.Recent();
+        recent.RemoveAll(x => string.Equals(x, desk.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+        if (recent.Count > 0)
+        {
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(new ToolStripMenuItem("Недавние:") { Enabled = false });
+            foreach (var r in recent) { var p = r; m.Items.Add(p, null, delegate { TrySetTarget(p); }); }
+        }
+        m.Show(btnOther, new Point(0, btnOther.Height + 2));
+    }
+
+    void PickFolder()
+    {
+        using (var d = new FolderBrowserDialog())
+        {
+            d.Description = "Какую папку разобрать? Файлы будут разложены по подпапкам внутри неё.";
+            d.ShowNewFolderButton = false;
+            if (target != null && Directory.Exists(target)) d.SelectedPath = target;
+            if (d.ShowDialog(this) == DialogResult.OK) TrySetTarget(d.SelectedPath);
+        }
+    }
+
+    // Папка, переданная при запуске (перетащили на значок программы)
+    public void OpenPassedFolder()
+    {
+        string p = null;
+        try { if (File.Exists(Paths.OpenFolderFile)) { p = File.ReadAllText(Paths.OpenFolderFile, Encoding.UTF8).Trim(); File.Delete(Paths.OpenFolderFile); } } catch { }
+        if (!string.IsNullOrEmpty(p)) TrySetTarget(p);
+    }
+
+    void TrySetTarget(string p)
+    {
+        var why = Folders.Problem(p);
+        if (why != null) { MessageBox.Show(why, AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+        SetTarget(p);
     }
 
     void FitColumns()
@@ -400,27 +571,36 @@ class MainForm : Form
     }
 
     // Сначала показываем план в таблице, потом спрашиваем и только тогда переносим
-    void ApplyNow() { RunMode("Preview"); }
+    void ApplyNow()
+    {
+        var why = Folders.Problem(target);
+        if (why != null) { MessageBox.Show(why, AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+        RunMode("Preview", target);
+    }
+
+    string lastRoot;
+    static string FolderName(string p) { return Folders.Name(p); }
 
     void UndoAll()
     {
-        var r = MessageBox.Show("Вернуть все перенесённые файлы обратно в корень папки Загрузки?\nАвтосортировка при этом выключится.",
+        var r = MessageBox.Show("Вернуть все перенесённые файлы на старые места — в «Загрузки» и в другие папки, которые вы разбирали?\nАвтосортировка при этом выключится.",
             AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (r != DialogResult.Yes) return;
         try { Engine.SetAuto(false); } catch { }
-        RunMode("Undo");
+        RunMode("Undo", Paths.Downloads());
     }
 
-    void RunMode(string mode)
+    void RunMode(string mode, string root)
     {
+        lastRoot = root;
         foreach (var b in actionButtons) b.Enabled = false;
         lblStatus.ForeColor = Theme.Accent2;
-        lblStatus.Text = mode == "Preview" ? "Смотрю, что лежит в Загрузках…" : mode == "Apply" ? "Раскладываю файлы…" : "Возвращаю файлы…";
+        lblStatus.Text = mode == "Preview" ? "Смотрю, что лежит в папке «" + FolderName(root) + "»…" : mode == "Apply" ? "Раскладываю файлы…" : "Возвращаю файлы…";
         Task.Run((Action)delegate
         {
             string err;
             List<string[]> rows = null;
-            try { rows = Engine.Run(mode, out err); }
+            try { rows = Engine.Run(mode, mode == "Undo" ? Paths.Downloads() : root, out err); }
             catch (Exception ex) { err = ex.Message; }
             BeginInvoke((Action)delegate { ShowResult(mode, rows, err); });
         });
@@ -450,13 +630,13 @@ class MainForm : Form
         FitColumns();
         if (mode == "Preview")
         {
-            if (moved == 0) { lblStatus.Text = "В Загрузках нечего раскладывать — всё уже по папкам."; return; }
+            if (moved == 0) { lblStatus.Text = "В папке «" + FolderName(lastRoot) + "» нечего раскладывать — всё уже по местам."; return; }
             lblStatus.ForeColor = Theme.Accent2;
             lblStatus.Text = "План: будет перенесено файлов — " + moved + ". Что куда переедет — в таблице.";
             var q = MessageBox.Show("Перенести файлов: " + moved + "?\n\nЧто куда переедет — в таблице в окне программы.\n" +
                 "Отменить потом можно кнопкой «Вернуть всё назад».",
                 AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (q == DialogResult.Yes) RunMode("Apply");
+            if (q == DialogResult.Yes) RunMode("Apply", lastRoot);
             else { lblStatus.ForeColor = Theme.Muted; lblStatus.Text = "Отменено: ничего не перенесено."; }
         }
         else if (mode == "Apply")
@@ -493,6 +673,11 @@ static class Program
         // --watch: запуск из автозагрузки — только иконка в трее, без окна.
         bool watch = args.Length > 0 && args[0] == "--watch";
         bool updated = args.Length > 0 && args[0] == "--updated";   // запуск сразу после обновления
+        // Папку перетащили на значок программы (или «Открыть с помощью») — открыть окно сразу с ней
+        if (args.Length > 0 && !args[0].StartsWith("--") && Directory.Exists(args[0]))
+        {
+            try { Directory.CreateDirectory(Paths.Data); File.WriteAllText(Paths.OpenFolderFile, args[0], Encoding.UTF8); } catch { }
+        }
         bool first;
         var single = new Mutex(true, @"Local\GSDownloadSorter-UI-" + Paths.Tag, out first);
         if (!first && updated)
